@@ -3,7 +3,7 @@ import time
 from sinkhorn_mmot import sk_mmot, greedy_sk_mmot
 from utils import pairwise_multi_marginal_cost, get_C_scale_exact, entropy_h2 as entropy_h
 
-## Implementation for pairwise costs, we do not use pseudo inverse of P^{(k)}
+## Implementation for pairwise costs
 
 def normalize_columns(Q, eps=1e-15):
     g = Q.sum(axis=0)
@@ -165,7 +165,7 @@ def factor_cost_pairwise(k, Xs, P_list, G):
     return Ck
 
 
-def update_P(k, Xs, P_list, Q_list, G, alpha, a, gamma=1.0, tau=1.0,cost_scale=1.0, eps=1e-300,n_proj_iter=20):
+def update_P(k, Xs, P_list, Q_list, G, alpha, a, eta=1.0, tau=1.0,cost_scale=1.0, eps=1e-300,n_proj_iter=20):
     Q_old = Q_list[k]
 
     Ck = factor_cost_pairwise(k, Xs, P_list, G)
@@ -179,13 +179,13 @@ def update_P(k, Xs, P_list, Q_list, G, alpha, a, gamma=1.0, tau=1.0,cost_scale=1
     grad_input = Ck_norm - Cbar[None, :]
     grad = grad_input + alpha[None, :]
 
-    logK = np.log(np.maximum(Q_old, eps)) - gamma * grad
+    logK = np.log(np.maximum(Q_old, eps)) - eta * grad
     K = np.exp(np.clip(logK, -700.0, 700.0))
 
     # Semi-relaxed KL projection
     v = np.ones(Q_old.shape[1])
 
-    exponent = tau / (tau + 1.0 / gamma)
+    exponent = tau / (tau + 1.0 / eta)
 
     for _ in range(n_proj_iter):
         u = a / np.maximum(K @ v, eps)
@@ -269,7 +269,7 @@ def print_core_err(G, g_list):
         print(f"k={k}: {error:.3e}")
 
 
-def tucker_mmot(Xs,a_list,ranks,reg=0.05,gamma=0.5,tau=0.2,max_iter=500,core_max_iter=10000,tol=1e-8,core_tol=1e-8,max_time = 600,greedy=False,seed=0,verbose=True):
+def tucker_mmot(Xs,a_list,ranks,reg=0.05,eta=0.5,tau=0.2,max_iter=500,core_max_iter=10000,tol=1e-8,core_tol=1e-8,max_time = 600,greedy=False,seed=0,verbose=True):
 
     rng = np.random.default_rng(seed)
 
@@ -314,8 +314,9 @@ def tucker_mmot(Xs,a_list,ranks,reg=0.05,gamma=0.5,tau=0.2,max_iter=500,core_max
 
         candidates = []
         for k in range(d):
-            Q_candidate,P_candidate,g_candidate,Ck,grad = update_P(k=k,Xs=Xs,P_list=P_list,Q_list=Q_list,G=G,alpha=alpha[k],a=a_list[k],gamma=gamma,tau=tau,cost_scale=cost_scale)
+            Q_candidate,P_candidate,g_candidate,Ck,grad = update_P(k=k,Xs=Xs,P_list=P_list,Q_list=Q_list,G=G,alpha=alpha[k],a=a_list[k],eta=eta,tau=tau,cost_scale=cost_scale)
             candidates.append((Q_candidate,P_candidate,g_candidate,Ck,grad))
+            
 
         Q_new_list = [candidates[k][0] for k in range(d)]
         P_new_list = [candidates[k][1] for k in range(d)]
@@ -323,11 +324,11 @@ def tucker_mmot(Xs,a_list,ranks,reg=0.05,gamma=0.5,tau=0.2,max_iter=500,core_max
 
         C_G_new = latent_cost_pairwise(Xs,P_new_list)
 
-        C_G_norm, cost_scale = normalize_cost(C_G)
+        C_G_norm, cost_scale = normalize_cost(C_G_new)
         if greedy:
-            G, alpha = greedy_sk_mmot(C_G_norm,g_list,reg=reg,max_iter=core_max_iter,tol=core_tol)
+            G, alpha = greedy_sk_mmot(C_G_norm,g_new_list,reg=reg,max_iter=core_max_iter,tol=core_tol)
         else:
-            G, alpha = sk_mmot(C_G_norm,g_list,reg=reg,max_iter=core_max_iter,tol=core_tol)
+            G, alpha = sk_mmot(C_G_norm,g_new_list,reg=reg,max_iter=core_max_iter,tol=core_tol)
         Q_list = Q_new_list
         P_list = P_new_list
         g_list = g_new_list
@@ -358,22 +359,22 @@ def tucker_mmot(Xs,a_list,ranks,reg=0.05,gamma=0.5,tau=0.2,max_iter=500,core_max
             error = np.max(np.abs(marginal - g_list[k]))
             core_error = max(core_error,error)
 
-        C_G_norm = C_G / max(cost_scale,1e-300)
+        C_G_norm = C_G / max(cost_scale,1e-300) # not centered here
 
         normalized_cost = np.sum(C_G_norm * G)
 
         core_entropy = entropy_h(G)
-        objective = (normalized_cost - reg * core_entropy)
+        objective = normalized_cost - reg * core_entropy
         obj_history.append(objective)
         
         reg_input = - reg * cost_scale
-        regularized_objective = (input_cost + reg_input * core_entropy)
+        regularized_objective = input_cost + reg_input * core_entropy
  
         if verbose and (it % 100 == 0 or it == max_iter - 1):
             print(
                 f"iter {it:4d} | "
                 f"Obj = {regularized_objective:.10f} | "
-                f"C = {input_cost:.10f} | "
+                f"TCost = {input_cost:.10f} | "
                 f"epsH = {reg_input * core_entropy:.10f}"
             )
 
@@ -393,7 +394,7 @@ def tucker_mmot(Xs,a_list,ranks,reg=0.05,gamma=0.5,tau=0.2,max_iter=500,core_max
 if __name__ == "__main__":
 
     rng = np.random.default_rng(42)
-
+    
     n = [20, 10, 20]
     d = len(n)
 
@@ -417,7 +418,7 @@ if __name__ == "__main__":
         a_list.append(a)
 
 
-    result = tucker_mmot(Xs,a_list,ranks,reg=0.03,gamma=0.1,tau=1,max_iter=3000,tol=1e-6,verbose=True)
+    result = tucker_mmot(Xs,a_list,ranks,reg=0.03,eta=0.1,tau=1,max_iter=3000,tol=1e-6,verbose=True)
 
     Q_list = result["Q"]
     P_list = result["P"]
@@ -439,7 +440,7 @@ if __name__ == "__main__":
     for k in range(d):
         print_factor_err(Q_list[k],a_list[k],g_list[k],k=k)
 
-    print("\ninput marginal errors:")
+    print("\n marginal errors:")
 
     for k in range(d):
 
@@ -450,4 +451,4 @@ if __name__ == "__main__":
         print(f"k={k}: {error:.3e}")
     gloabalC = pairwise_multi_marginal_cost(Xs)
     C_max = get_C_scale_exact(Xs)
-    print(f"\nFinal input pairwise cost: {evaluate_tucker(Xs, Q_list, G, C_max, eps=1e-300):.10f}")
+    print(f"\nFinal cost: {evaluate_tucker(Xs, Q_list, G, C_max, eps=1e-300):.10f}")
